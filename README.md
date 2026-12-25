@@ -83,11 +83,11 @@ Uploads use `curl`; when it is not on `PATH`, the `u` line is hidden. The result
 You can configure the script's defaults by either changing the `options` at the beginning of the script, or placing a `webm.conf` inside the `script-opts` directory. A sample `webm.conf` file with the default options can be found [here][conf]. Note that you don't need to specify all options, only the ones you wish to override.
 
 ## Building (development)
-Building requires [`moonc`, the MoonScript compiler][moonscript], added to the PATH, and a GNUMake compatible make. Run `make` on the root directory. The output files will be placed under the `build` directory.
+Building requires [`moonc`, the MoonScript compiler][moonscript], added to the PATH, and a GNUMake compatible make. Run `make` on the root directory. The output files will be placed under the `build` directory. The `dist` directory has a copy of the last build of this fork.
 
-[build]: https://github.com/kpg-anon/mpv-webm/releases/download/latest/webm.lua
+[build]: https://raw.githubusercontent.com/kpg-anon/mpv-webm/master/dist/webm.lua
 [file locations]: https://mpv.io/manual/master/#files
-[conf]: https://github.com/kpg-anon/mpv-webm/releases/download/latest/webm.conf
+[conf]: https://raw.githubusercontent.com/kpg-anon/mpv-webm/master/dist/webm.conf
 [mpv]: http://mpv.io
 [upstream]: https://github.com/ekisu/mpv-webm
 [webm.py]: https://github.com/Kagami/webm.py
