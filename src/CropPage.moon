@@ -1,3 +1,6 @@
+-- Kept between crops, until mpv is closed.
+crop_help_visible = true
+
 class CropPage extends Page
 	new: (callback, region) =>
 		@pointA = VideoPoint!
@@ -6,6 +9,7 @@ class CropPage extends Page
 			"1": self\setPointA
 			"2": self\setPointB
 			"r": self\reset
+			"h": self\toggleHelp
 			"ESC": self\cancel
 			"ENTER": self\finish
 		self\reset!
@@ -20,6 +24,23 @@ class CropPage extends Page
 	show: =>
 		super\show!
 		emit_event("show-crop-page")
+
+	-- The on screen controller shows up when the mouse moves, over the area being cropped.
+	-- Works with mpv's own controller, and with the ones that support the same message.
+	prepare: =>
+		@oscVisibility = mp.get_property_native("user-data/osc/visibility")
+		if @oscVisibility
+			mp.commandv("script-message", "osc-visibility", "never", "no_osd")
+
+	dispose: =>
+		if @oscVisibility
+			mp.commandv("script-message", "osc-visibility", @oscVisibility, "no_osd")
+			@oscVisibility = nil
+
+	toggleHelp: =>
+		crop_help_visible = not crop_help_visible
+		if @visible
+			self\draw!
 
 	reset: =>
 		dimensions = get_video_dimensions!
@@ -81,12 +102,16 @@ class CropPage extends Page
 		window.w, window.h = mp.get_osd_size()
 		ass = assdraw.ass_new()
 		self\draw_box(ass)
+		if not crop_help_visible
+			mp.set_osd_ass(window.w, window.h, ass.text)
+			return
 		ass\new_event()
 		self\setup_text(ass)
 		ass\append("#{bold('Crop:')}\\N")
 		ass\append("#{bold('1:')} change point A (#{@pointA.x}, #{@pointA.y})\\N")
 		ass\append("#{bold('2:')} change point B (#{@pointB.x}, #{@pointB.y})\\N")
 		ass\append("#{bold('r:')} reset to whole screen\\N")
+		ass\append("#{bold('h:')} hide this text\\N")
 		ass\append("#{bold('ESC:')} cancel crop\\N")
 		width, height = math.abs(@pointA.x - @pointB.x), math.abs(@pointA.y - @pointB.y)
 		ass\append("#{bold('ENTER:')} confirm crop (#{width}x#{height})\\N")

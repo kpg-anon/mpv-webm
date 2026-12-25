@@ -3143,6 +3143,7 @@ encode = function(region, startTime, endTime, onDone)
     end
   end
 end
+local crop_help_visible = true
 local CropPage
 do
   local _class_0
@@ -3151,6 +3152,24 @@ do
     show = function(self)
       _class_0.__parent.show(self)
       return emit_event("show-crop-page")
+    end,
+    prepare = function(self)
+      self.oscVisibility = mp.get_property_native("user-data/osc/visibility")
+      if self.oscVisibility then
+        return mp.commandv("script-message", "osc-visibility", "never", "no_osd")
+      end
+    end,
+    dispose = function(self)
+      if self.oscVisibility then
+        mp.commandv("script-message", "osc-visibility", self.oscVisibility, "no_osd")
+        self.oscVisibility = nil
+      end
+    end,
+    toggleHelp = function(self)
+      crop_help_visible = not crop_help_visible
+      if self.visible then
+        return self:draw()
+      end
     end,
     reset = function(self)
       local dimensions = get_video_dimensions()
@@ -3219,12 +3238,17 @@ do
       window.w, window.h = mp.get_osd_size()
       local ass = assdraw.ass_new()
       self:draw_box(ass)
+      if not crop_help_visible then
+        mp.set_osd_ass(window.w, window.h, ass.text)
+        return 
+      end
       ass:new_event()
       self:setup_text(ass)
       ass:append(tostring(bold('Crop:')) .. "\\N")
       ass:append(tostring(bold('1:')) .. " change point A (" .. tostring(self.pointA.x) .. ", " .. tostring(self.pointA.y) .. ")\\N")
       ass:append(tostring(bold('2:')) .. " change point B (" .. tostring(self.pointB.x) .. ", " .. tostring(self.pointB.y) .. ")\\N")
       ass:append(tostring(bold('r:')) .. " reset to whole screen\\N")
+      ass:append(tostring(bold('h:')) .. " hide this text\\N")
       ass:append(tostring(bold('ESC:')) .. " cancel crop\\N")
       local width, height = math.abs(self.pointA.x - self.pointB.x), math.abs(self.pointA.y - self.pointB.y)
       ass:append(tostring(bold('ENTER:')) .. " confirm crop (" .. tostring(width) .. "x" .. tostring(height) .. ")\\N")
@@ -3255,6 +3279,13 @@ do
         ["r"] = (function()
           local _base_1 = self
           local _fn_0 = _base_1.reset
+          return function(...)
+            return _fn_0(_base_1, ...)
+          end
+        end)(),
+        ["h"] = (function()
+          local _base_1 = self
+          local _fn_0 = _base_1.toggleHelp
           return function(...)
             return _fn_0(_base_1, ...)
           end

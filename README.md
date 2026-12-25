@@ -26,6 +26,7 @@ For VP9, the encoder is also told the resulting frame rate, so slowed down clips
 
 ### Other changes
 - Fixed encodes that failed with `Cannot add a stream at runtime` when `mpv.conf` sets `force-window=immediate`, for example on a `[protocol.https]` profile.
+- The on screen controller is hidden while cropping, so it doesn't cover the video when the mouse moves. Press `h` on the crop page to hide its text too.
 - More "Scale Height" steps: 600, 840, 960, 1200, 1280, 1600, 1800 and 1920.
 
 ### New options
