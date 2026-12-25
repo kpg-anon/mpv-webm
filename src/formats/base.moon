@@ -10,6 +10,8 @@ class Format
 		@outputExtension = ""
 		-- A kinda weird flag, but... whatever, I don't have a better name for it.
 		@acceptsBitrate = true
+		-- Whether target_filesize is a limit to fit the whole file in (see fit_bitrates).
+		@fitsFilesize = false
 
 	-- Filters that should be applied before the transformations we do (crop, scale)
 	-- Should be a array of ffmpeg filters e.g. {"colormatrix=bt709", "sub"}.

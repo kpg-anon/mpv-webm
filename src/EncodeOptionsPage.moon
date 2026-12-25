@@ -136,12 +136,14 @@ class EncodeOptionsPage extends Page
 		@currentOption = 1
 		-- TODO this shouldn't be here.
 		scaleHeightOpts =
-			possibleValues: {{-1, "no"}, {144}, {240}, {360}, {480}, {540}, {720}, {1080}, {1440}, {2160}}
+			possibleValues: {{-1, "no"}, {144}, {240}, {360}, {480}, {540}, {600}, {720}, {840}, {960}, {1080},
+			{1200}, {1280}, {1440}, {1600}, {1800}, {1920}, {2160}}
 		filesizeOpts =
 			step: 250
 			min: 0
 			altDisplayNames:
 				[0]: "0 (constant quality)"
+				[4096]: "4096 (4 MiB)"
 		
 		crfOpts =
 			step: 1

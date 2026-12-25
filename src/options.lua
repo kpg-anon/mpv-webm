@@ -34,7 +34,8 @@ local options = {
 	-- Change the FPS of the output video, dropping or duplicating frames as needed.
 	-- -1 means the FPS will be unchanged from the source.
 	fps = -1,
-	-- Target filesize, in kB. This will be used to calculate the bitrate
+	-- Target filesize, in kB. For VP9 this is a limit in KiB for the whole file
+	-- (4096 = 4 MiB), see size_retries. This will be used to calculate the bitrate
 	-- used on the encode. If this is set to <= 0, the video bitrate will be set
 	-- to 0, which might enable constant quality modes, depending on the
 	-- video codec that's used (VP8 and VP9, for example).
@@ -47,6 +48,14 @@ local options = {
 	strict_bitrate_multiplier = 0.95,
 	-- In kilobits.
 	strict_audio_bitrate = 64,
+	-- VP9 only: audio bitrate in kilobits, taken out of the target filesize.
+	-- Lowered on long clips, so audio never uses over a quarter of the target.
+	audio_bitrate = 96,
+	-- VP9 only: libvpx speed of the final pass, 0 (slowest) to 8. The first pass
+	-- uses at least 4.
+	vp9_speed = 1,
+	-- VP9 only: encode again at a lower bitrate if the file is over the target filesize.
+	size_retries = true,
 	-- Sets the output format, from a few predefined ones.
 	-- Currently we have:
 	-- av1
@@ -61,7 +70,9 @@ local options = {
 	-- and raw (rawvideo/pcm_s16le).
 	output_format = "webm-vp8",
 	twopass = true,
-	-- If set, applies the video filters currently used on the playback to the encode.
+	-- If set, applies the video filters currently used on the playback to the encode,
+	-- and the playback speed: all frames are kept, so a 30 fps video played at 0.8x
+	-- is saved as 24 fps. If not set, the encode has the normal speed.
 	apply_current_filters = true,
 	-- If set, writes the video's filename to the "Title" field on the metadata.
 	write_filename_on_metadata = false,

@@ -302,7 +302,7 @@ apply_current_filters = (filters) ->
 				str = str .. ":#{k}=#{quote_filter_param(v)}"
 		append(filters, {str})
 
-get_video_filters = (format, region) ->
+get_video_filters = (format, region, rendering) ->
 	filters = {}
 	append(filters, format\getPreFilters!)
 
@@ -313,7 +313,8 @@ get_video_filters = (format, region) ->
 		append(filters, {"lavfi-crop=#{region.w}:#{region.h}:#{region.x}:#{region.y}"})
 
 	append(filters, get_scale_filters!)
-	append(filters, get_fps_filters!)
+	-- The fps of a rendered clip is changed after its speed, see get_rendered_flags.
+	append(filters, get_fps_filters!) unless rendering
 	if options.apply_current_filters
 		append(filters, get_contrast_brightness_and_saturation_filters!)
 
@@ -321,13 +322,13 @@ get_video_filters = (format, region) ->
 
 	return filters
 
-get_video_encode_flags = (format, region, times) ->
+get_video_encode_flags = (format, region, times, rendering) ->
 	flags = {}
 	append(flags, get_playback_options!)
 	append(flags, get_sub_options!)
 
 
-	filters = get_video_filters(format, region)
+	filters = get_video_filters(format, region, rendering)
 	for f in *filters
 		append(flags, {
 			"--vf-add=#{f}"
@@ -356,6 +357,118 @@ calculate_bitrate = (active_tracks, format, length) ->
 	audio_bitrate = audio_kilobits and math.floor(audio_kilobits / length) or nil
 
 	return video_bitrate, audio_bitrate
+
+-- Fitting the file in target_filesize, based on Kagami's webm.py:
+--   video bitrate = limit / output duration - audio bitrate
+-- encoded in two passes. The limit is in KiB, but it's counted as kilobits of 1000,
+-- as webm.py does. This aims at 1000/1024 of the limit and leaves room for the container.
+fit_max_attempts = 4
+fit_retry_target = 0.97
+
+fit_bitrates = (length, has_audio) ->
+	total = options.target_filesize * 8 / length
+	if not has_audio
+		return math.max(8, math.floor(total)), nil
+
+	audio = options.strict_filesize_constraint and options.strict_audio_bitrate or options.audio_bitrate
+	audio = math.max(16, math.floor(math.min(audio, total / 4)))
+	return math.max(8, math.floor(total - audio)), audio
+
+get_video_bitrate_flags = (kbps) ->
+	flags = {"--ovcopts-add=b=#{kbps}k"}
+	if options.strict_filesize_constraint
+		append(flags, {
+			"--ovcopts-add=minrate=#{kbps}k",
+			"--ovcopts-add=maxrate=#{kbps}k"
+		})
+	return flags
+
+-- Encodes again, with a lower bitrate, while the file is over the limit. The first pass
+-- log doesn't depend on the bitrate, so only the last pass runs.
+-- Returns whether the encode succeeded, and a text with the final size.
+retry_until_fits = (command, out_path, kbps) ->
+	limit = options.target_filesize * 1024
+	info = utils.file_info(out_path)
+	attempt = 1
+	while info and info.size > limit and options.size_retries and attempt < fit_max_attempts
+		attempt += 1
+		msg.info("#{info.size} bytes at #{kbps}k is over the limit of #{limit}")
+		kbps = math.max(8, math.floor(kbps * math.max(0.5, fit_retry_target * limit / info.size)))
+		message(string.format("%.2f MiB is over the limit, encoding again at %dk (attempt %d)...",
+			info.size / 1048576, kbps, attempt), 600)
+		args = [arg for arg in *command]
+		append(args, get_video_bitrate_flags(kbps))
+		if not run_subprocess({args: args, cancellable: false})
+			return false, ""
+		info = utils.file_info(out_path)
+
+	if not info
+		return true, ""
+	msg.info("Final size #{info.size} of #{limit} bytes, #{attempt} attempt(s)")
+	text = string.format("\\N%.2f MiB", info.size / 1048576)
+	if info.size > limit
+		text ..= string.format(" - OVER the %.2f MiB limit", limit / 1048576)
+	return true, text
+
+-- Renders the clip once, with its filters, to a lossless temporary file. It's used for:
+--   streams         - these would be looked up and downloaded again for every pass
+--   changed speeds  - the encoder needs to know the real frame rate for its rate control
+-- It's a MOV because a MKV written by mpv has no frame rate, and libvpx then uses only a
+-- fraction of the bitrate it's given.
+-- mpv drops the last frame of a file when a filter changes its speed, so the render has
+-- some extra seconds, which are cut on the encode.
+render_padding = 0.5
+
+render_clip = (command) ->
+	dir = os.getenv("TEMP") or os.getenv("TMPDIR") or "/tmp"
+	path = utils.join_path(dir, "mpv-webm-#{utils.getpid!}-#{os.time!}.mov")
+	args = [arg for arg in *command]
+	append(args, {
+		"--of=mov",
+		"--ovc=libx264",
+		"--ovcopts=qp=0,preset=ultrafast",
+		"--oac=pcm_s16le",
+		"--o=#{path}"
+	})
+	msg.verbose("Render command line:", table.concat(args, " "))
+	if not run_subprocess({args: args, cancellable: false})
+		os.remove(path)
+		return nil
+	return path
+
+-- The frame rate on the file is slightly high, as the last frame has no duration. Snap it to
+-- the source's frame rate, or to a multiple of it (interpolation filters).
+get_rendered_fps = (path) ->
+	res = utils.subprocess({
+		args: {
+			"mpv", "--no-config", path, "--frames=1", "--vo=null", "--ao=null",
+			"--term-playing-msg=RENDERED_FPS=${=container-fps}"
+		},
+		cancellable: false
+	})
+	fps = tonumber(string.match(res.stdout or "", "RENDERED_FPS=([0-9.]+)"))
+	if not fps or fps <= 0
+		return nil
+
+	source_fps = mp.get_property_number("container-fps", 0)
+	if source_fps > 0
+		nearest = source_fps * math.max(1, math.floor(fps / source_fps + 0.5))
+		if math.abs(fps / nearest - 1) < 0.05
+			return nearest
+	return fps
+
+-- The video flags to encode a clip made by render_clip.
+get_rendered_flags = (path, times) ->
+	flags = get_speed_video_flags(times)
+	append(flags, ["--vf-add=#{f}" for f in *get_fps_filters!])
+
+	fps = options.fps
+	if fps <= 0
+		rendered_fps = get_rendered_fps(path)
+		fps = rendered_fps and rendered_fps * times.speed
+	if fps
+		append(flags, {string.format("--container-fps-override=%.6f", fps)})
+	return flags
 
 find_path = (startTime, endTime) ->
 	path = mp.get_property('path')
@@ -410,8 +523,18 @@ encode = (region, startTime, endTime, onDone) ->
 		onDone(false) if onDone
 		return
 
-	speed = mp.get_property_native("speed") or 1
+	speed = 1
+	if options.apply_current_filters
+		speed = mp.get_property_native("speed") or 1
 	times = encode_times(startTime, endTime, speed)
+
+	-- A detached encode is a single command, so it can't be checked or retried.
+	run_detached = options.run_detached and not onDone
+	fit = format.fitsFilesize and not run_detached
+	rendering = fit and (speed != 1 or (is_stream and not is_temporary))
+	if rendering
+		-- The clip is rendered with its normal speed, which is changed later.
+		times = encode_times(startTime, endTime + render_padding, 1)
 
 	command = {
 		"mpv", path,
@@ -420,10 +543,13 @@ encode = (region, startTime, endTime, onDone) ->
 		-- When loop-file=inf, the encode won't end. Set this to override.
 		"--loop-file=no",
 		-- Same thing with --pause
-		"--no-pause"
+		"--no-pause",
+		-- With force-window=immediate (e.g. on a [protocol.https] profile), the encoder is
+		-- started before the video is loaded, and the encode fails.
+		"--force-window=no"
 	}
 
-	append(command, format\getCodecFlags!)
+	append(command, format\getCodecFlags!) unless rendering
 
 	active_tracks = get_active_tracks!
 	supported_active_tracks = filter_tracks_supported_by_format(active_tracks, format)
@@ -447,7 +573,33 @@ encode = (region, startTime, endTime, onDone) ->
 
 	if format.videoCodec != ""
 		-- All those are only valid for video codecs.
-		append(command, get_video_encode_flags(format, region, times))
+		append(command, get_video_encode_flags(format, region, times, rendering))
+
+	has_audio = #supported_active_tracks["audio"] > 0
+	render_path = nil
+	if rendering
+		message(speed == 1 and "Fetching clip..." or string.format("Preparing clip at %.4gx speed...", speed), 600)
+		render_path = render_clip(command)
+		if not render_path
+			message("Preparing the clip failed! Check the logs for details.")
+			emit_event("encode-finished", "fail")
+			onDone(false) if onDone
+			return
+
+		times = encode_times(0, endTime - startTime, speed)
+		command = {
+			"mpv", render_path,
+			"--start=" .. seconds_to_time_string(times.encoderStart, false, true),
+			"--end=" .. seconds_to_time_string(times.encoderEnd, false, true),
+			"--loop-file=no",
+			"--no-pause",
+			"--force-window=no",
+			"--vid=1",
+			has_audio and "--aid=1" or "--aid=no",
+			"--sid=no"
+		}
+		append(command, format\getCodecFlags!)
+		append(command, get_rendered_flags(render_path, times))
 
 	if format.audioCodec != ""
 		append(command, get_speed_audio_flags(times))
@@ -457,7 +609,13 @@ encode = (region, startTime, endTime, onDone) ->
 	if options.write_filename_on_metadata
 		append(command, get_metadata_flags!)
 
-	if format.acceptsBitrate
+	fit_kbps = nil
+	if fit and options.target_filesize > 0
+		fit_kbps, audio_kbps = fit_bitrates(times.outputDuration, has_audio)
+		append(command, get_video_bitrate_flags(fit_kbps))
+		if audio_kbps
+			append(command, {"--oacopts-add=b=#{audio_kbps}k"})
+	else if format.acceptsBitrate
 		if options.target_filesize > 0
 			length = times.outputDuration
 			video_bitrate, audio_bitrate = calculate_bitrate(supported_active_tracks, format, length)
@@ -521,12 +679,21 @@ encode = (region, startTime, endTime, onDone) ->
 	-- The current x264/x265 settings cannot use a second pass in constant-quality mode.
 	-- Other encoders, including libvpx and libaom, can still use two passes.
 	constant_quality_x26x = options.target_filesize <= 0 and (format.videoCodec == "libx264" or format.videoCodec == "libx265")
-	if options.twopass and format.supportsTwopass and not constant_quality_x26x and not is_stream
+	-- Formats that fit a filesize don't read the stream itself here, but the rendered clip.
+	can_twopass = not is_stream
+	if format.fitsFilesize
+		can_twopass = fit
+	if options.twopass and format.supportsTwopass and not constant_quality_x26x and can_twopass
 		-- copy the commandline
 		first_pass_cmdline = [arg for arg in *command]
 		append(first_pass_cmdline, {
 			"--ovcopts-add=flags=+pass1"
 		})
+		if format.fitsFilesize
+			-- The first pass only gathers statistics.
+			append(first_pass_cmdline, {
+				"--ovcopts-add=cpu-used=#{math.max(4, options.vp9_speed)}"
+			})
 		message("Starting first pass...")
 		msg.verbose("First-pass command line: ", table.concat(first_pass_cmdline, " "))
 		res = run_subprocess({args: first_pass_cmdline, cancellable: false})
@@ -534,6 +701,7 @@ encode = (region, startTime, endTime, onDone) ->
 			message("First pass failed! Check the logs for details.")
 			emit_event("encode-finished", "fail")
 			onDone(false) if onDone
+			os.remove(render_path) if render_path
 
 			return
 		
@@ -552,19 +720,25 @@ encode = (region, startTime, endTime, onDone) ->
 	msg.info("Encoding to", out_path)
 	msg.verbose("Command line:", table.concat(command, " "))
 
-	if options.run_detached and not onDone
+	if run_detached
 		message("Started encode, process was detached.")
 		utils.subprocess_detached({args: command})
 	else
 		res = false
 		if not should_display_progress!
-			message("Started encode...")
+			-- Fitting takes much longer than message_duration, so keep this on the screen.
+			message("Started encode...", fit and 600 or nil)
 			res = run_subprocess({args: command, cancellable: false})
 		else
 			ewp = EncodeWithProgress(times.encoderStart, times.encoderEnd)
 			res = ewp\startEncode(command)
+
+		size_text = ""
+		if res and fit_kbps
+			res, size_text = retry_until_fits(command, out_path, fit_kbps)
+
 		if res
-			message("Encoded successfully! Saved to\\N#{bold(out_path)}")
+			message("Encoded successfully! Saved to\\N#{bold(out_path)}#{size_text}")
 			emit_event("encode-finished", "success")
 			if options.completion_command != ""
 				mp.command(options.completion_command\gsub("%%{output}", out_path))
@@ -579,5 +753,6 @@ encode = (region, startTime, endTime, onDone) ->
 		os.remove(get_pass_logfile_path(out_path))
 		os.remove "x264_2pass.log"
 		os.remove "x264_2pass.log.mbtree"
+		os.remove(render_path) if render_path
 		if is_temporary
 			os.remove(path)

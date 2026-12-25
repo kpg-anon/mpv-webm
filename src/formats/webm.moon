@@ -37,15 +37,23 @@ formats["webm-vp8"] = WebmVP8!
 class WebmVP9 extends Format
 	new: =>
 		@displayName = "WebM (VP9)"
-		@supportsTwopass = false
+		@supportsTwopass = true
+		@fitsFilesize = true
 		@videoCodec = "libvpx-vp9"
 		@audioCodec = "libopus"
 		@outputExtension = "webm"
 		@acceptsBitrate = true
 
+	-- Same encoder settings as webm.py
 	getFlags: =>
 		{
-			"--ovcopts-add=threads=#{options.threads}"
+			"--ovcopts-add=threads=#{options.threads}",
+			"--ovcopts-add=row-mt=1",
+			"--ovcopts-add=tile-columns=2",
+			"--ovcopts-add=frame-parallel=0",
+			"--ovcopts-add=auto-alt-ref=1",
+			"--ovcopts-add=lag-in-frames=25",
+			"--ovcopts-add=cpu-used=#{options.vp9_speed}"
 		}
 
 formats["webm-vp9"] = WebmVP9!
